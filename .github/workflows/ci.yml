@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Run tests with race detector
+        run: go test -race -v ./...
+      - name: Smoke-test local Composite Action
+        uses: ./
+        with:
+          sources: "testdata/orders.odcs.yaml"
+          impact-analysis: "false"
+          sarif-file: "smoke.sarif"

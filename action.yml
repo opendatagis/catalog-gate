@@ -1,0 +1,144 @@
+name: "Catalog Gate — Data Governance as Code"
+description: "Validate ODCS/dbt data contracts, analyze lineage blast radius in PRs, and sync Marmot or OpenMetadata."
+author: "OpenDataGIS"
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  adapter:
+    description: "Target catalog: marmot | openmetadata | none"
+    required: false
+    default: "none"
+  catalog-url:
+    description: "Base URL of the catalog API"
+    required: false
+    default: ""
+  api-key:
+    description: "API token or key for the catalog"
+    required: false
+    default: ""
+  sources:
+    description: "Comma-separated paths or glob pattern for ODCS/dbt/YAML files"
+    required: false
+    default: "contracts/**/*.yaml"
+  policy-dir:
+    description: "Optional directory with custom YAML or OPA/Rego policies"
+    required: false
+    default: ""
+  base-ref:
+    description: "Optional git ref to compare for breaking column changes"
+    required: false
+    default: ""
+  impact-analysis:
+    description: "Query downstream lineage and comment blast radius on PRs"
+    required: false
+    default: "true"
+  sync:
+    description: "Sync validated metadata to the catalog (recommended only on main)"
+    required: false
+    default: "false"
+  sarif-file:
+    description: "Path to write SARIF 2.1.0 report for GitHub Code Scanning"
+    required: false
+    default: "catalog-gate.sarif"
+  fail-on:
+    description: "Minimum severity to fail workflow: error | warning | none"
+    required: false
+    default: "error"
+
+outputs:
+  violations-count:
+    description: "Number of policy violations detected"
+    value: ${{ steps.run.outputs.violations_count }}
+  risk-level:
+    description: "Lineage impact risk level: low | medium | high"
+    value: ${{ steps.run.outputs.risk_level }}
+  sarif-path:
+    description: "Generated SARIF file path"
+    value: ${{ steps.run.outputs.sarif_path }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install catalog-gate
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ACTION_REF: ${{ github.action_ref }}
+        ACTION_REPO: ${{ github.action_repository }}
+      run: |
+        set -euo pipefail
+        BIN_DIR="${RUNNER_TEMP:-/tmp}/catalog-gate-bin"
+        mkdir -p "$BIN_DIR"
+        echo "$BIN_DIR" >> "$GITHUB_PATH"
+
+        OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+        ARCH="$(uname -m)"
+        case "$ARCH" in
+          x86_64|amd64) ARCH="amd64" ;;
+          aarch64|arm64) ARCH="arm64" ;;
+        esac
+
+        REPO="${ACTION_REPO:-OpenDataGIS/catalog-gate}"
+        TAG="$ACTION_REF"
+        if [[ "$TAG" =~ ^v[0-9]+$ ]]; then
+          TAG="$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$REPO/releases/latest" | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n1 || true)"
+        fi
+
+        ARCHIVE="catalog-gate_${OS}_${ARCH}.tar.gz"
+        if [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+          TMP="$(mktemp -d)"
+          BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
+          if curl -fsSL "$BASE_URL/$ARCHIVE" -o "$TMP/$ARCHIVE" && curl -fsSL "$BASE_URL/checksums.txt" -o "$TMP/checksums.txt"; then
+            (
+              cd "$TMP"
+              grep "  ${ARCHIVE}\$" checksums.txt > "${ARCHIVE}.sha256"
+              if command -v sha256sum >/dev/null 2>&1; then
+                sha256sum -c "${ARCHIVE}.sha256"
+              else
+                shasum -a 256 -c "${ARCHIVE}.sha256"
+              fi
+              tar -xzf "$ARCHIVE" -C "$BIN_DIR" catalog-gate
+              chmod +x "$BIN_DIR/catalog-gate"
+            )
+            rm -rf "$TMP"
+            exit 0
+          fi
+          rm -rf "$TMP"
+        fi
+
+        # Fallback for local uses: ./ or unreleased branch refs
+        (cd "${{ github.action_path }}" && go build -o "$BIN_DIR/catalog-gate" .)
+
+    - name: Run governance gate
+      id: run
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ github.token }}
+        CATALOG_API_KEY: ${{ inputs.api-key }}
+        INPUT_ADAPTER: ${{ inputs.adapter }}
+        INPUT_CATALOG_URL: ${{ inputs.catalog-url }}
+        INPUT_SOURCES: ${{ inputs.sources }}
+        INPUT_POLICY_DIR: ${{ inputs.policy-dir }}
+        INPUT_BASE_REF: ${{ inputs.base-ref }}
+        INPUT_IMPACT: ${{ inputs.impact-analysis }}
+        INPUT_SYNC: ${{ inputs.sync }}
+        INPUT_SARIF: ${{ inputs.sarif-file }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+      run: |
+        ARGS=(
+          run
+          --adapter "$INPUT_ADAPTER"
+          --catalog-url "$INPUT_CATALOG_URL"
+          --sources "$INPUT_SOURCES"
+          --policy-dir "$INPUT_POLICY_DIR"
+          --impact="$INPUT_IMPACT"
+          --sync="$INPUT_SYNC"
+          --sarif "$INPUT_SARIF"
+          --fail-on "$INPUT_FAIL_ON"
+        )
+        if [[ -n "$INPUT_BASE_REF" ]]; then
+          ARGS+=(--base-ref "$INPUT_BASE_REF")
+        fi
+        catalog-gate "${ARGS[@]}"
