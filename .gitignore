@@ -1,0 +1,4 @@
+/catalog-gate
+*.sarif
+/dist/
+.vscode/

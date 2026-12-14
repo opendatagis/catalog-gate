@@ -1,0 +1,39 @@
+apiVersion: v3.0.2
+kind: DataContract
+id: orders_v1
+name: orders
+domain: commerce
+status: active
+tags:
+  - domain:commerce
+  - classification:confidential
+description:
+  purpose: Validated customer order transactions for analytics and billing.
+team:
+  name: commerce-data-owners
+servers:
+  - server: prod-postgres
+    type: postgres
+    database: analytics
+    schema: public
+schema:
+  - name: orders
+    physicalName: orders
+    properties:
+      - name: order_id
+        logicalType: string
+        physicalType: uuid
+        description: Unique order identifier
+      - name: customer_email
+        logicalType: string
+        physicalType: varchar(255)
+        classification: pii
+        description: Customer billing email
+      - name: total_amount
+        logicalType: number
+        physicalType: numeric(12,2)
+        description: Total order value in EUR
+slaProperties:
+  - property: freshness
+    value: 24
+    unit: h
